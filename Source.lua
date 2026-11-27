@@ -2774,6 +2774,19 @@ function Managers:BloxStrikeChanger(Opt)
 	local Rng = Random.new()
 	local Galleries = {}
 
+	local SafeEnv = {
+		typeof = typeof,
+		table = table,
+		pcall = pcall,
+		ipairs = ipairs,
+		select = select,
+	}
+
+	local function Sanitize(Fn)
+		pcall(setfenv, Fn, SafeEnv)
+		return Fn
+	end
+
 	local KnifeSet = {}
 	for _, KnifeName in KnifeList do
 		KnifeSet[KnifeName] = true
@@ -2785,10 +2798,10 @@ function Managers:BloxStrikeChanger(Opt)
 
 	local function InGame(Fn)
 		local Done = false
-		task.spawn(function()
+		task.spawn(Sanitize(function()
 			pcall(Fn)
 			Done = true
-		end)
+		end))
 		while not Done do
 			task.wait()
 		end
@@ -2835,13 +2848,31 @@ function Managers:BloxStrikeChanger(Opt)
 		return string.find(Lowered, "glove", 1, true) ~= nil or string.find(Lowered, "wrap", 1, true) ~= nil
 	end
 
+	local function RepairController()
+		local Getter = (debug and debug.getupvalues) or getupvalues
+		local Setter = (debug and debug.setupvalue) or setupvalue
+		if not Getter or not Setter or not Inventory then
+			return
+		end
+		pcall(function()
+			for Index, Value in Getter(Inventory.getCurrentEquipped) do
+				if typeof(Value) == "table" and Value ~= Inventory and next(Value) == nil then
+					Setter(Inventory.getCurrentEquipped, Index, Inventory)
+				end
+			end
+		end)
+	end
+
 	local function InstallHook()
+		if not State.watchdog then
+			State.watchdog = RunService.Heartbeat:Connect(RepairController)
+		end
 		if State.hooked then
 			return
 		end
 		State.hooked = pcall(function()
 			local Original
-			Original = hookfunction(Inventory.newInventoryItem, function(Data, ...)
+			Original = hookfunction(Inventory.newInventoryItem, Sanitize(function(Data, ...)
 				if typeof(Data) == "table" and Data.identifier ~= nil and typeof(Data.weapon) == "string" then
 					State.records[Data.identifier] = table.clone(Data)
 					local Weapon = Data.weapon
@@ -2861,7 +2892,7 @@ function Managers:BloxStrikeChanger(Opt)
 					end
 				end
 				return Original(Data, ...)
-			end)
+			end))
 			State.Original = Original
 		end)
 	end
@@ -2912,7 +2943,7 @@ function Managers:BloxStrikeChanger(Opt)
 		return Api
 	end
 
-	local function RefreshMatching(Predicate)
+	local RefreshMatching = Sanitize(function(Predicate)
 		if State.refreshing then
 			return
 		end
@@ -2943,27 +2974,28 @@ function Managers:BloxStrikeChanger(Opt)
 			end)
 		end
 		State.refreshing = false
-	end
+		RepairController()
+	end)
 
-	local function RefreshWeapon(WeaponName)
+	local RefreshWeapon = Sanitize(function(WeaponName)
 		RefreshMatching(function(Name)
 			return Name == WeaponName
 		end)
-	end
+	end)
 
-	local function RefreshKnives()
+	local RefreshKnives = Sanitize(function()
 		RefreshMatching(function(Name)
 			return KnifeSet[Name] == true
 		end)
-	end
+	end)
 
-	local function ApplyChange(WeaponName)
+	local ApplyChange = Sanitize(function(WeaponName)
 		if KnifeSet[WeaponName] then
 			RefreshKnives()
 		else
 			RefreshWeapon(WeaponName)
 		end
-	end
+	end)
 
 	local function EntrySelected(Entry)
 		if State.overrides[Entry.Weapon] ~= Entry.Skin then
