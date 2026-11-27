@@ -2862,6 +2862,7 @@ function Managers:BloxStrikeChanger(Opt)
 				end
 				return Original(Data, ...)
 			end)
+			State.Original = Original
 		end)
 	end
 
@@ -2912,21 +2913,36 @@ function Managers:BloxStrikeChanger(Opt)
 	end
 
 	local function RefreshMatching(Predicate)
+		if State.refreshing then
+			return
+		end
+		State.refreshing = true
+		local Pending = {}
 		for Identifier, Record in State.records do
 			if Predicate(Record.weapon) then
-				pcall(function()
-					local Item = Inventory.peekInventoryItemForMovement(Identifier)
-					if not Item then
-						return
-					end
-					local WasEquipped = Inventory.peekCurrentEquippedForMovement() == Item
-					Inventory.removeInventoryItem(Identifier)
-					local Data = table.clone(Record)
-					Data.shouldEquip = WasEquipped
-					Inventory.newInventoryItem(Data)
-				end)
+				table.insert(Pending, { Identifier, Record })
 			end
 		end
+		for _, Entry in ipairs(Pending) do
+			local Identifier, Record = Entry[1], Entry[2]
+			pcall(function()
+				local Item = Inventory.peekInventoryItemForMovement(Identifier)
+				if not Item then
+					return
+				end
+				local WasEquipped = Inventory.peekCurrentEquippedForMovement() == Item
+				pcall(Inventory.removeInventoryItem, Identifier)
+				local Data = table.clone(Record)
+				Data.shouldEquip = WasEquipped
+				local Success = pcall(Inventory.newInventoryItem, Data)
+				if not Success and State.Original then
+					local Restore = table.clone(Record)
+					Restore.shouldEquip = WasEquipped
+					pcall(State.Original, Restore)
+				end
+			end)
+		end
+		State.refreshing = false
 	end
 
 	local function RefreshWeapon(WeaponName)
