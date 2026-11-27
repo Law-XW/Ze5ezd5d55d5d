@@ -1749,7 +1749,7 @@ function Elements:EspPreview(Height, Config)
 	local ToolLabel = Label(Vector2.new(0.5, 0.5), 120)
 	NameLabel.Text = Zero.Anonymous and "Anonymous" or LocalPlayer.DisplayName
 	InfoLabel.Text = "42m"
-	ToolLabel.Text = "Tool"
+	ToolLabel.Text = "AK-47"
 	HealthText.Text = tostring(math.floor(Ratio * 100))
 
 	local function Refresh()
@@ -1819,8 +1819,8 @@ function Elements:EspPreview(Height, Config)
 			InfoLabel.Position = UDim2.fromOffset(CenterX, OffsetY)
 			OffsetY += 11
 		end
-		ToolLabel.Visible = Config.Tool
-		if Config.Tool then
+		ToolLabel.Visible = Config.Weapon
+		if Config.Weapon then
 			ToolLabel.TextColor3 = Config.InfoColor
 			ToolLabel.Position = UDim2.fromOffset(CenterX, OffsetY)
 		end
@@ -2089,6 +2089,7 @@ end
 
 local function BuildEsp()
 	local Players = game:GetService("Players")
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
 	local RunService = game:GetService("RunService")
 	local HttpService = game:GetService("HttpService")
 
@@ -2107,7 +2108,8 @@ local function BuildEsp()
 		Name = true,
 		Health = true,
 		Distance = true,
-		Tool = true,
+		Weapon = true,
+		FogOfWar = true,
 		Tracer = true,
 		TextSize = 13,
 		BoxColor = Color3.fromRGB(255, 255, 255),
@@ -2115,6 +2117,7 @@ local function BuildEsp()
 		TracerColor = Color3.fromRGB(255, 255, 255),
 		NameColor = Color3.fromRGB(255, 255, 255),
 		InfoColor = Color3.fromRGB(200, 200, 200),
+		FogColor = Color3.fromRGB(140, 140, 140),
 		FillTransparency = 0.45
 	}
 
@@ -2216,18 +2219,104 @@ local function BuildEsp()
 		return label
 	end
 
+	local CULLED_FOLDER = "_PVS_CulledCharacters"
 	local Objects = {}
+	local BotCharacters = {}
+	local LastSync = 0
 
-	local function createEsp(player)
-		if Objects[player] then
+	local function validTeam(team)
+		return type(team) == "string" and team ~= "" and team ~= "Spectators"
+	end
+
+	local function participantName(participant)
+		if participant:IsA("Player") then
+			return participant.DisplayName
+		end
+		local value = participant:GetAttribute("DisplayName")
+		if type(value) == "string" and value ~= "" then
+			return value
+		end
+		return participant.Name
+	end
+
+	local function indexBots()
+		table.clear(BotCharacters)
+		local folders = { workspace:FindFirstChild("Characters"), ReplicatedStorage:FindFirstChild(CULLED_FOLDER) }
+		for _, folder in ipairs(folders) do
+			if folder then
+				for _, model in ipairs(folder:GetChildren()) do
+					if model:IsA("Model") and model:GetAttribute("Bot") == true then
+						local id = model:GetAttribute("CombatantId")
+						if id ~= nil and BotCharacters[id] == nil then
+							BotCharacters[id] = model
+						end
+					end
+				end
+			end
+		end
+	end
+
+	local function getCharacter(participant)
+		if participant:IsA("Player") then
+			return participant.Character
+		end
+		local id = participant:GetAttribute("CombatantId")
+		if id == nil then
+			return nil
+		end
+		return BotCharacters[id]
+	end
+
+	local function readHealth(participant, character)
+		local health = character:GetAttribute("Health")
+		if type(health) ~= "number" then
+			health = participant:GetAttribute("Health")
+		end
+		if type(health) ~= "number" then
+			return nil, 100
+		end
+		local maxHealth = character:GetAttribute("MaxHealth")
+		if type(maxHealth) ~= "number" then
+			maxHealth = participant:GetAttribute("MaxHealth")
+		end
+		if type(maxHealth) ~= "number" or maxHealth <= 0 then
+			maxHealth = 100
+		end
+		return health, math.max(maxHealth, health)
+	end
+
+	local function readWeapon(obj, participant, character)
+		local raw = participant:GetAttribute("CurrentEquipped")
+		if type(raw) == "string" and raw ~= "" then
+			if raw ~= obj.WeaponRaw then
+				obj.WeaponRaw = raw
+				local ok, data = pcall(HttpService.JSONDecode, HttpService, raw)
+				obj.WeaponName = ok and type(data) == "table" and type(data.Name) == "string" and data.Name or nil
+			end
+			if obj.WeaponName then
+				return obj.WeaponName
+			end
+		end
+		local name = character:GetAttribute("WeaponName")
+		if type(name) ~= "string" then
+			name = participant:GetAttribute("WeaponName")
+		end
+		if type(name) == "string" and name ~= "" then
+			return name
+		end
+		return nil
+	end
+
+	local function createEsp(participant)
+		if Objects[participant] then
 			return
 		end
 
 		local holder = Instance.new("Folder")
-		holder.Name = player.Name
+		holder.Name = participant.Name
 		holder.Parent = ScreenGui
 
-		local obj = {Holder = holder, Hidden = true, Frame = 0}
+		local obj = {Holder = holder, Hidden = true}
 
 		obj.Fill = newFrame(holder)
 		obj.Fill.BackgroundColor3 = Config.FillColor
@@ -2269,17 +2358,42 @@ local function BuildEsp()
 
 		obj.Name = newLabel(holder)
 		obj.Info = newLabel(holder)
-		obj.ToolLabel = newLabel(holder)
+		obj.WeaponLabel = newLabel(holder)
 
-		Objects[player] = obj
+		Objects[participant] = obj
 	end
 
-	local function removeEsp(player)
-		local obj = Objects[player]
+	local function removeEsp(participant)
+		local obj = Objects[participant]
 		if obj then
 			obj.Holder:Destroy()
-			Objects[player] = nil
+			Objects[participant] = nil
 		end
+	end
+
+	local function sync()
+		local seen = {}
+		for _, player in ipairs(Players:GetPlayers()) do
+			if player ~= LocalPlayer then
+				seen[player] = true
+				createEsp(player)
+			end
+		end
+		local combatants = ReplicatedStorage:FindFirstChild("Combatants")
+		if combatants then
+			for _, child in ipairs(combatants:GetChildren()) do
+				if child:IsA("Folder") then
+					seen[child] = true
+					createEsp(child)
+				end
+			end
+		end
+		for participant in pairs(Objects) do
+			if not seen[participant] then
+				removeEsp(participant)
+			end
+		end
+		indexBots()
 	end
 
 	local function hide(obj)
@@ -2297,42 +2411,53 @@ local function BuildEsp()
 		obj.Tracer.Visible = false
 		obj.Name.Visible = false
 		obj.Info.Visible = false
-		obj.ToolLabel.Visible = false
+		obj.WeaponLabel.Visible = false
 	end
 
-	local function refreshCharacter(obj, player)
-		local character = player.Character
-		if character ~= obj.Character then
-			obj.Character = character
-			obj.Humanoid = character and character:FindFirstChildOfClass("Humanoid")
-			obj.Root = character and character:FindFirstChild("HumanoidRootPart")
-			obj.Tool = nil
-		end
-		if character and (not obj.Humanoid or not obj.Humanoid.Parent) then
-			obj.Humanoid = character:FindFirstChildOfClass("Humanoid")
-		end
-		if character and (not obj.Root or not obj.Root.Parent) then
-			obj.Root = character:FindFirstChild("HumanoidRootPart")
-		end
-	end
-
-	local function update(player, obj, cameraPosition, viewport)
+	local function update(participant, obj, cameraPosition, viewport)
 		if not Config.Enabled then
 			hide(obj)
 			return
 		end
 
-		if Config.TeamCheck and player.Team ~= nil and player.Team == LocalPlayer.Team then
+		local team = participant:GetAttribute("Team")
+		if not validTeam(team) or participant:GetAttribute("Dead") == true then
 			hide(obj)
 			return
 		end
 
-		refreshCharacter(obj, player)
+		if Config.TeamCheck and team == LocalPlayer:GetAttribute("Team") then
+			hide(obj)
+			return
+		end
 
-		local humanoid = obj.Humanoid
+		local character = getCharacter(participant)
+		if not character then
+			hide(obj)
+			return
+		end
+
+		local fogged = not character:IsDescendantOf(workspace)
+		if fogged and Config.FogOfWar then
+			hide(obj)
+			return
+		end
+
+		if character ~= obj.Character then
+			obj.Character = character
+			obj.Root = character:FindFirstChild("HumanoidRootPart")
+		elseif not obj.Root or not obj.Root.Parent then
+			obj.Root = character:FindFirstChild("HumanoidRootPart")
+		end
+
 		local root = obj.Root
+		if not root or character:GetAttribute("Dead") == true then
+			hide(obj)
+			return
+		end
 
-		if not humanoid or not root or humanoid.Health <= 0 then
+		local health, maxHealth = readHealth(participant, character)
+		if health ~= nil and health <= 0 then
 			hide(obj)
 			return
 		end
@@ -2353,6 +2478,12 @@ local function BuildEsp()
 
 		obj.Hidden = false
 
+		local boxColor = fogged and Config.FogColor or Config.BoxColor
+		local fillColor = fogged and Config.FogColor or Config.FillColor
+		local nameColor = fogged and Config.FogColor or Config.NameColor
+		local infoColor = fogged and Config.FogColor or Config.InfoColor
+		local tracerColor = fogged and Config.FogColor or Config.TracerColor
+
 		local height = math.abs(bottomPos.Y - topPos.Y)
 		local centerX = topPos.X
 		local w = math.floor(height * 0.56)
@@ -2371,7 +2502,7 @@ local function BuildEsp()
 			obj.Outer.Size = UDim2.fromOffset(w + 2, h + 2)
 			obj.Main.Position = UDim2.fromOffset(left, top)
 			obj.Main.Size = UDim2.fromOffset(w, h)
-			obj.MainStroke.Color = Config.BoxColor
+			obj.MainStroke.Color = boxColor
 			obj.Inner.Position = UDim2.fromOffset(left + 1, top + 1)
 			obj.Inner.Size = UDim2.fromOffset(innerW, innerH)
 		end
@@ -2381,15 +2512,15 @@ local function BuildEsp()
 		if showFill then
 			obj.Fill.Position = UDim2.fromOffset(left + 1, top + 1)
 			obj.Fill.Size = UDim2.fromOffset(innerW, innerH)
-			obj.Fill.BackgroundColor3 = Config.FillColor
+			obj.Fill.BackgroundColor3 = fillColor
 			obj.Fill.BackgroundTransparency = Config.FillTransparency
 		end
 
-		local healthRatio = math.clamp(humanoid.Health / math.max(humanoid.MaxHealth, 1), 0, 1)
+		local healthRatio = health and math.clamp(health / maxHealth, 0, 1) or 1
 		local healthColor = HEALTH_LOW:Lerp(HEALTH_HIGH, healthRatio)
 		local fillHeight = math.max(math.floor(h * healthRatio), 1)
 
-		local showHealth = Config.Health
+		local showHealth = Config.Health and health ~= nil
 		setVisible(obj.HealthBack, showHealth)
 		setVisible(obj.HealthFill, showHealth)
 		if showHealth then
@@ -2397,22 +2528,22 @@ local function BuildEsp()
 			obj.HealthBack.Size = UDim2.fromOffset(4, h + 2)
 			obj.HealthFill.Position = UDim2.fromOffset(left - 5, top + h)
 			obj.HealthFill.Size = UDim2.fromOffset(2, fillHeight)
-			obj.HealthFill.BackgroundColor3 = healthColor
+			obj.HealthFill.BackgroundColor3 = fogged and Config.FogColor or healthColor
 		end
 
 		local showHealthText = showHealth and healthRatio < 1
 		setVisible(obj.HealthText, showHealthText)
 		if showHealthText then
-			setText(obj.HealthText, tostring(math.floor(humanoid.Health)))
-			obj.HealthText.TextColor3 = healthColor
+			setText(obj.HealthText, tostring(math.floor(health)))
+			obj.HealthText.TextColor3 = fogged and Config.FogColor or healthColor
 			obj.HealthText.Position = UDim2.fromOffset(left - 8, top + h - fillHeight)
 		end
 
 		local showName = Config.Name
 		setVisible(obj.Name, showName)
 		if showName then
-			setText(obj.Name, player.DisplayName)
-			obj.Name.TextColor3 = Config.NameColor
+			setText(obj.Name, participantName(participant))
+			obj.Name.TextColor3 = nameColor
 			obj.Name.Position = UDim2.fromOffset(centerX, top - 9)
 		end
 
@@ -2422,23 +2553,17 @@ local function BuildEsp()
 		setVisible(obj.Info, showDistance)
 		if showDistance then
 			setText(obj.Info, math.floor(distance) .. "m")
-			obj.Info.TextColor3 = Config.InfoColor
+			obj.Info.TextColor3 = infoColor
 			obj.Info.Position = UDim2.fromOffset(centerX, offsetY)
 			offsetY = offsetY + 11
 		end
 
-		obj.Frame = obj.Frame + 1
-		if obj.Frame % 8 == 0 and obj.Character then
-			obj.Tool = obj.Character:FindFirstChildOfClass("Tool")
-		end
-
-		local tool = obj.Tool
-		local showTool = Config.Tool and tool ~= nil and tool.Parent == obj.Character
-		setVisible(obj.ToolLabel, showTool)
-		if showTool then
-			setText(obj.ToolLabel, tool.Name)
-			obj.ToolLabel.TextColor3 = Config.InfoColor
-			obj.ToolLabel.Position = UDim2.fromOffset(centerX, offsetY)
+		local weaponName = Config.Weapon and readWeapon(obj, participant, character) or nil
+		setVisible(obj.WeaponLabel, weaponName ~= nil)
+		if weaponName then
+			setText(obj.WeaponLabel, weaponName)
+			obj.WeaponLabel.TextColor3 = infoColor
+			obj.WeaponLabel.Position = UDim2.fromOffset(centerX, offsetY)
 		end
 
 		local showTracer = Config.Tracer
@@ -2452,23 +2577,11 @@ local function BuildEsp()
 			obj.Tracer.Position = UDim2.fromOffset(fromX + dx / 2, fromY + dy / 2)
 			obj.Tracer.Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy), 1)
 			obj.Tracer.Rotation = math.deg(math.atan2(dy, dx))
-			obj.Tracer.BackgroundColor3 = Config.TracerColor
+			obj.Tracer.BackgroundColor3 = tracerColor
 		end
 	end
 
-	for _, player in ipairs(Players:GetPlayers()) do
-		if player ~= LocalPlayer then
-			createEsp(player)
-		end
-	end
-
-	local addedConnection = Players.PlayerAdded:Connect(function(player)
-		if player ~= LocalPlayer then
-			createEsp(player)
-		end
-	end)
-
-	local removingConnection = Players.PlayerRemoving:Connect(removeEsp)
+	sync()
 
 	pcall(function()
 		RunService:UnbindFromRenderStep(BIND_NAME)
@@ -2478,21 +2591,24 @@ local function BuildEsp()
 		if not Camera then
 			return
 		end
+		local now = os.clock()
+		if now - LastSync >= 0.5 then
+			LastSync = now
+			sync()
+		end
 		local cameraPosition = Camera.CFrame.Position
 		local viewport = Camera.ViewportSize
-		for player, obj in pairs(Objects) do
-			update(player, obj, cameraPosition, viewport)
+		for participant, obj in pairs(Objects) do
+			update(participant, obj, cameraPosition, viewport)
 		end
 	end)
 
 	local Esp = {Config = Config}
 
 	function Esp.Unload()
-		addedConnection:Disconnect()
-		removingConnection:Disconnect()
 		RunService:UnbindFromRenderStep(BIND_NAME)
-		for player in pairs(Objects) do
-			removeEsp(player)
+		for participant in pairs(Objects) do
+			removeEsp(participant)
 		end
 		ScreenGui:Destroy()
 	end
@@ -2624,8 +2740,9 @@ function Managers:EspManager()
 	Colored(Main:Toggle("Box fill", Option("esp_fill", "BoxFill", true)), "esp_fill_color", "FillColor", Color3.fromRGB(120, 140, 255))
 	Colored(Main:Toggle("Name", Option("esp_name", "Name", true)), "esp_name_color", "NameColor", Color3.fromRGB(255, 255, 255))
 	Main:Toggle("Health bar", Option("esp_health", "Health", true))
+	Colored(Main:Toggle("Fog of war", Option("esp_fog", "FogOfWar", true)), "esp_fog_color", "FogColor", Color3.fromRGB(140, 140, 140))
 	Colored(Main:Toggle("Distance", Option("esp_show_distance", "Distance", true)), "esp_info_color", "InfoColor", Color3.fromRGB(200, 200, 200))
-	Main:Toggle("Tool", Option("esp_tool", "Tool", true))
+	Main:Toggle("Weapon", Option("esp_weapon", "Weapon", true))
 	Colored(Main:Toggle("Tracer", Option("esp_tracer", "Tracer", true)), "esp_tracer_color", "TracerColor", Color3.fromRGB(255, 255, 255))
 	local Tuning = self:Section("Settings", "Left")
 	Tuning:Slider("Max distance", Option("esp_distance", "MaxDistance", 2000, { Min = 50, Max = 2000, Suffix = "m" }))
