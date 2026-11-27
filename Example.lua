@@ -107,6 +107,9 @@ Shown:Preview(180)
 local Visuals = Window:Tab("Visuals", "eye")
 Visuals:EspManager()
 
+local Skins = Window:Tab("Skins", "shirt")
+Skins:BloxStrikeChanger()
+
 local Settings = Window:Tab("Settings", "settings")
 local Menu = Settings:Section("Menu", "Left")
 Menu:Dropdown("Notification position", {

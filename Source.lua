@@ -7,6 +7,7 @@ local Stats = game:GetService("Stats")
 local CoreGui = game:GetService("CoreGui")
 local TweenService = game:GetService("TweenService")
 local MarketplaceService = game:GetService("MarketplaceService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
@@ -391,6 +392,17 @@ local function Track(Handle, OnStart, OnMove, OnEnd)
 			end
 		end)
 	end)
+end
+
+do
+	local Env = typeof(getgenv) == "function" and getgenv() or _G
+	local Previous = Env.ZeroLibraryInstance
+	if Previous and Previous ~= Zero and type(Previous.Unload) == "function" then
+		pcall(function()
+			Previous:Unload()
+		end)
+	end
+	Env.ZeroLibraryInstance = Zero
 end
 
 local Gui = Instance.new("ScreenGui")
@@ -1377,6 +1389,11 @@ function Elements:Textbox(Placeholder, Opt)
 		Tween(HolderStroke, { Color = Zero.Theme.Inline }, 0.25)
 		Commit(Opt, Box.Text)
 	end)
+	if Opt.Live then
+		Box:GetPropertyChangedSignal("Text"):Connect(function()
+			Commit(Opt, Box.Text)
+		end)
+	end
 	if Opt.Flag then
 		Zero.Options[Opt.Flag] = Object
 	end
@@ -2617,6 +2634,620 @@ function Managers:EspManager()
 	return Core
 end
 
+function Managers:BloxStrikeChanger(Opt)
+	Opt = Opt or {}
+	local Api = {}
+	local Timeout = Opt.Timeout or 5
+	local KnifeList = Opt.Knives or {
+		"CT Knife",
+		"T Knife",
+		"Karambit",
+		"M9 Bayonet",
+		"Butterfly Knife",
+		"Flip Knife",
+		"Gut Knife",
+		"Skeleton Knife",
+		"Stiletto Knife",
+		"LightSaber",
+	}
+
+	local function LoadGame()
+		local Assets = ReplicatedStorage:WaitForChild("Assets", Timeout)
+		local SkinAssets = Assets and Assets:WaitForChild("Skins", Timeout)
+		local WeaponAssets = Assets and Assets:WaitForChild("Weapons", Timeout)
+		if not SkinAssets or not WeaponAssets or not hookfunction then
+			return nil
+		end
+		return {
+			Skins = require(ReplicatedStorage.Database.Components.Libraries.Skins),
+			Inventory = require(ReplicatedStorage.Controllers.InventoryController),
+			SkinAssets = SkinAssets,
+			WeaponAssets = WeaponAssets,
+		}
+	end
+
+	local Loaded, Game = pcall(LoadGame)
+	if not Loaded or not Game then
+		local Missing = self:Subtab(Opt.Name or "Skins"):Section("Skin Changer", "Left")
+		Missing:Label("BloxStrike was not detected. The skin changer only works inside BloxStrike.")
+		return Api
+	end
+
+	local Skins = Game.Skins
+	local Inventory = Game.Inventory
+	local SkinAssets = Game.SkinAssets
+	local WeaponAssets = Game.WeaponAssets
+
+	local Env = getgenv()
+	Env.BloxStrikeSkinState = Env.BloxStrikeSkinState or { overrides = {}, records = {}, knife_choice = nil, hooked = false }
+	local State = Env.BloxStrikeSkinState
+	local Rng = Random.new()
+	local Galleries = {}
+
+	local KnifeSet = {}
+	for _, KnifeName in KnifeList do
+		KnifeSet[KnifeName] = true
+	end
+
+	local function GetImage(Schema)
+		local Success, Image = pcall(Skins.GetItemIconImage, Schema, { Float = 0 })
+		if not Success or Image == nil or Image == "" then
+			return ""
+		end
+		if typeof(Image) == "number" or (typeof(Image) == "string" and tonumber(Image) ~= nil) then
+			return "rbxassetid://" .. tostring(Image)
+		end
+		if typeof(Image) ~= "string" then
+			return ""
+		end
+		return Image
+	end
+
+	local function GetSkinOptions(WeaponName, SkipImages)
+		local Result = {}
+		local All = Skins.GetAllSkinsForWeapon(WeaponName)
+		if not All then
+			return Result
+		end
+		for _, Schema in ipairs(All) do
+			local SkinName = Schema.skin
+			if typeof(SkinName) == "string"
+				and SkinName ~= "Stock"
+				and Schema.isEnabled ~= false
+				and Skins.IsSkinAvailable(WeaponName, SkinName)
+			then
+				table.insert(Result, { Name = SkinName, Image = SkipImages and "" or GetImage(Schema) })
+			end
+		end
+		table.sort(Result, function(A, B)
+			return A.Name < B.Name
+		end)
+		return Result
+	end
+
+	local function IsGlove(Name)
+		local Lowered = string.lower(Name)
+		return string.find(Lowered, "glove", 1, true) ~= nil or string.find(Lowered, "wrap", 1, true) ~= nil
+	end
+
+	local function ListKnifeNames()
+		local Names = {}
+		for _, KnifeName in KnifeList do
+			if WeaponAssets:FindFirstChild(KnifeName) then
+				table.insert(Names, KnifeName)
+			end
+		end
+		return Names
+	end
+
+	local function ListFolderNames(Gloves)
+		local Names = {}
+		for _, Folder in SkinAssets:GetChildren() do
+			if Folder:IsA("Folder")
+				and not KnifeSet[Folder.Name]
+				and IsGlove(Folder.Name) == Gloves
+				and #GetSkinOptions(Folder.Name, true) > 0
+			then
+				table.insert(Names, Folder.Name)
+			end
+		end
+		table.sort(Names)
+		return Names
+	end
+
+	local KnifeNames = ListKnifeNames()
+	local WeaponNames = ListFolderNames(false)
+	local GloveNames = ListFolderNames(true)
+
+	if not State.hooked then
+		State.hooked = pcall(function()
+			local Original
+			Original = hookfunction(Inventory.newInventoryItem, function(Data, ...)
+				if typeof(Data) == "table" and Data.identifier ~= nil and typeof(Data.weapon) == "string" then
+					State.records[Data.identifier] = table.clone(Data)
+					local Weapon = Data.weapon
+					local Patched
+					if State.knife_choice and KnifeSet[Weapon] and State.knife_choice ~= Weapon then
+						Weapon = State.knife_choice
+						local SkinOptions = GetSkinOptions(Weapon, true)
+						Patched = table.clone(Data)
+						Patched.weapon = Weapon
+						Patched.skin = State.overrides[Weapon] or (SkinOptions[1] and SkinOptions[1].Name) or "Stock"
+					elseif State.overrides[Weapon] then
+						Patched = table.clone(Data)
+						Patched.skin = State.overrides[Weapon]
+					end
+					if Patched then
+						return Original(Patched, ...)
+					end
+				end
+				return Original(Data, ...)
+			end)
+		end)
+	end
+
+	local function RefreshMatching(Predicate)
+		for Identifier, Record in State.records do
+			if Predicate(Record.weapon) then
+				pcall(function()
+					local Item = Inventory.peekInventoryItemForMovement(Identifier)
+					if not Item then
+						return
+					end
+					local WasEquipped = Inventory.peekCurrentEquippedForMovement() == Item
+					Inventory.removeInventoryItem(Identifier)
+					local Data = table.clone(Record)
+					Data.shouldEquip = WasEquipped
+					Inventory.newInventoryItem(Data)
+				end)
+			end
+		end
+	end
+
+	local function RefreshWeapon(WeaponName)
+		RefreshMatching(function(Name)
+			return Name == WeaponName
+		end)
+	end
+
+	local function RefreshKnives()
+		RefreshMatching(function(Name)
+			return KnifeSet[Name] == true
+		end)
+	end
+
+	local function ApplyChange(WeaponName)
+		if KnifeSet[WeaponName] then
+			RefreshKnives()
+		else
+			RefreshWeapon(WeaponName)
+		end
+	end
+
+	local function EntrySelected(Entry)
+		if State.overrides[Entry.Weapon] ~= Entry.Skin then
+			return false
+		end
+		if Entry.IsKnife then
+			return State.knife_choice == Entry.Weapon
+		end
+		return true
+	end
+
+	local function RefreshSelection()
+		for _, Gallery in Galleries do
+			for _, Entry in Gallery.Entries do
+				Entry.SetSelected(EntrySelected(Entry))
+			end
+		end
+	end
+
+	local function EntryMatches(Gallery, Entry)
+		if Gallery.Filter ~= "All" and Gallery.Filter ~= Entry.Weapon then
+			return false
+		end
+		if Gallery.Search == "" then
+			return true
+		end
+		return string.find(string.lower(Entry.Skin), Gallery.Search, 1, true) ~= nil
+			or string.find(string.lower(Entry.Weapon), Gallery.Search, 1, true) ~= nil
+	end
+
+	local function ApplyFilters(Gallery)
+		for _, Entry in Gallery.Entries do
+			local Visible = EntryMatches(Gallery, Entry)
+			if Entry.Card.Visible ~= Visible then
+				Entry.Card.Visible = Visible
+			end
+		end
+	end
+
+	local function SelectEntry(Entry)
+		local WeaponName = Entry.Weapon
+		if State.overrides[WeaponName] == Entry.Skin and (not Entry.IsKnife or State.knife_choice == WeaponName) then
+			State.overrides[WeaponName] = nil
+			if Entry.IsKnife then
+				State.knife_choice = nil
+			end
+		else
+			if Entry.IsKnife then
+				for _, KnifeName in KnifeList do
+					if KnifeName ~= WeaponName then
+						State.overrides[KnifeName] = nil
+					end
+				end
+				State.knife_choice = WeaponName
+			end
+			State.overrides[WeaponName] = Entry.Skin
+		end
+		ApplyChange(WeaponName)
+		RefreshSelection()
+	end
+
+	local function BuildCard(Gallery, Entry, Order)
+		local Card = New("TextButton", {
+			Size = UDim2.new(1, 0, 0, 40),
+			LayoutOrder = Order,
+			Visible = EntryMatches(Gallery, Entry),
+			Parent = Gallery.Grid,
+		}, { BackgroundColor3 = "Field" })
+		local Outline = Stroke(Card, "Inline")
+		Glow(Card, 0.6, 0.4)
+		local Bar = New("Frame", {
+			Position = UDim2.fromOffset(0, 4),
+			Size = UDim2.new(0, 2, 1, -8),
+			BackgroundTransparency = 1,
+			Parent = Card,
+		}, { BackgroundColor3 = "Accent" })
+		if Entry.Image ~= "" then
+			New("ImageLabel", {
+				AnchorPoint = Vector2.new(0, 0.5),
+				Position = UDim2.new(0, 8, 0.5, 0),
+				Size = UDim2.fromOffset(52, 30),
+				ScaleType = Enum.ScaleType.Fit,
+				Image = Entry.Image,
+				Parent = Card,
+			})
+		end
+		local NameLabel = New("TextLabel", {
+			Text = Entry.Skin,
+			Position = UDim2.fromOffset(68, 5),
+			Size = UDim2.new(1, -74, 0, 14),
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			TextColor3 = Zero.Theme.Text,
+			Parent = Card,
+		})
+		New("TextLabel", {
+			Text = Entry.Weapon,
+			Position = UDim2.fromOffset(68, 21),
+			Size = UDim2.new(1, -74, 0, 14),
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Parent = Card,
+		}, { TextColor3 = "DimText" })
+
+		Entry.On = false
+		Entry.Card = Card
+
+		local function Paint(Instant)
+			local Time = Instant and 0 or 0.15
+			Morph(NameLabel, { TextColor3 = Entry.On and Zero.Theme.Accent or Zero.Theme.Text }, Time)
+			Morph(Bar, { BackgroundTransparency = Entry.On and 0 or 1 }, Time)
+			Morph(Outline, { Color = Entry.On and Zero.Theme.Accent or Zero.Theme.Inline }, Time)
+		end
+
+		function Entry.SetSelected(Value)
+			if Entry.On == Value then
+				return
+			end
+			Entry.On = Value
+			Paint()
+		end
+
+		table.insert(Zero.Refreshers, function()
+			Paint(true)
+		end)
+
+		Card.MouseEnter:Connect(function()
+			if not Entry.On then
+				Tween(Outline, { Color = Zero.Theme.Inline:Lerp(Zero.Theme.Accent, 0.5) }, 0.12)
+			end
+		end)
+		Card.MouseLeave:Connect(function()
+			if not Entry.On then
+				Tween(Outline, { Color = Zero.Theme.Inline }, 0.18)
+			end
+		end)
+		Card.Activated:Connect(function()
+			SelectEntry(Entry)
+		end)
+	end
+
+	local function BuildGallery(Sub, Title, IsKnife, Names, FilterLabel)
+		local Gallery = { Entries = {}, Search = "", Filter = "All", IsKnife = IsKnife }
+		local Section = Sub:Section(Title, "Left")
+
+		Section:Textbox("Search skins", {
+			Live = true,
+			Callback = function(Text)
+				Gallery.Search = string.lower(string.match(Text, "^%s*(.-)%s*$") or "")
+				ApplyFilters(Gallery)
+			end,
+		})
+
+		local FilterItems = { "All" }
+		for _, Name in Names do
+			table.insert(FilterItems, Name)
+		end
+
+		Section:Dropdown(FilterLabel, {
+			Options = FilterItems,
+			Default = "All",
+			Search = true,
+			Callback = function(Value)
+				Gallery.Filter = type(Value) == "string" and Value or "All"
+				ApplyFilters(Gallery)
+			end,
+		})
+
+		Gallery.Grid = New("Frame", {
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			Parent = Section.Content,
+		})
+		New("UIGridLayout", {
+			CellSize = UDim2.new(1, 0, 0, 40),
+			CellPadding = UDim2.fromOffset(0, 4),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			Parent = Gallery.Grid,
+		})
+
+		table.insert(Galleries, Gallery)
+
+		local Info = Sub:Section("Info", "Right")
+		Info:Label("Click a skin to equip it. Click it again to go back to your default.")
+		Info:Stat("Skins", function()
+			return #Gallery.Entries
+		end)
+		Info:Stat("Showing", function()
+			local Count = 0
+			for _, Entry in Gallery.Entries do
+				if Entry.Card.Visible then
+					Count += 1
+				end
+			end
+			return Count
+		end)
+
+		task.spawn(function()
+			local Order = 0
+			for _, WeaponName in Names do
+				for _, SkinOption in GetSkinOptions(WeaponName) do
+					Order += 1
+					local Entry = {
+						Weapon = WeaponName,
+						Skin = SkinOption.Name,
+						Image = SkinOption.Image,
+						IsKnife = IsKnife,
+					}
+					BuildCard(Gallery, Entry, Order)
+					table.insert(Gallery.Entries, Entry)
+					Entry.SetSelected(EntrySelected(Entry))
+					if Order % 20 == 0 then
+						task.wait()
+					end
+				end
+			end
+		end)
+
+		return Gallery
+	end
+
+	function Api.RandomizeAll()
+		task.spawn(function()
+			local EquipmentNames = {}
+			for _, WeaponName in WeaponNames do
+				table.insert(EquipmentNames, WeaponName)
+			end
+			for _, GloveName in GloveNames do
+				table.insert(EquipmentNames, GloveName)
+			end
+			for _, WeaponName in EquipmentNames do
+				local SkinOptions = GetSkinOptions(WeaponName, true)
+				if #SkinOptions > 0 then
+					State.overrides[WeaponName] = SkinOptions[Rng:NextInteger(1, #SkinOptions)].Name
+					RefreshWeapon(WeaponName)
+					task.wait(0.05)
+				end
+			end
+			if #KnifeNames > 0 then
+				local KnifeName = KnifeNames[Rng:NextInteger(1, #KnifeNames)]
+				local SkinOptions = GetSkinOptions(KnifeName, true)
+				for _, OtherName in KnifeList do
+					State.overrides[OtherName] = nil
+				end
+				State.knife_choice = KnifeName
+				State.overrides[KnifeName] = #SkinOptions > 0 and SkinOptions[Rng:NextInteger(1, #SkinOptions)].Name or nil
+				RefreshKnives()
+			end
+			RefreshSelection()
+			Zero:Notify("Randomized all skins", 2)
+		end)
+	end
+
+	function Api.ResetAll()
+		task.spawn(function()
+			local Touched = {}
+			for WeaponName in State.overrides do
+				if not KnifeSet[WeaponName] then
+					table.insert(Touched, WeaponName)
+				end
+			end
+			table.clear(State.overrides)
+			State.knife_choice = nil
+			for _, WeaponName in Touched do
+				RefreshWeapon(WeaponName)
+				task.wait(0.05)
+			end
+			RefreshKnives()
+			RefreshSelection()
+			Zero:Notify("Reset all skins", 2)
+		end)
+	end
+
+	local ConfigList
+	local NameBox
+
+	local function ConfigPath()
+		return Zero.Folder .. "/skins"
+	end
+
+	local function CanSkinFiles()
+		return CanFile() and typeof(listfiles) == "function" and typeof(delfile) == "function"
+	end
+
+	local function UpdateConfigs()
+		if not CanSkinFiles() then
+			return
+		end
+		local Path = ConfigPath()
+		if not isfolder(Path) then
+			makefolder(Path)
+		end
+		local List = {}
+		local Ok, Files = pcall(listfiles, Path)
+		if Ok and type(Files) == "table" then
+			for _, File in Files do
+				if string.match(File, "%.json$") then
+					local Name = string.match(File, "([^/\\]+)$") or File
+					table.insert(List, (string.gsub(Name, "%.json$", "")))
+				end
+			end
+		end
+		table.sort(List)
+		if ConfigList then
+			ConfigList:SetItems(List)
+		end
+	end
+
+	local function ApplyConfig(Data)
+		task.spawn(function()
+			local Touched = {}
+			for WeaponName in State.overrides do
+				if not KnifeSet[WeaponName] then
+					Touched[WeaponName] = true
+				end
+			end
+			table.clear(State.overrides)
+			State.knife_choice = nil
+			if type(Data.overrides) == "table" then
+				for WeaponName, SkinName in Data.overrides do
+					if type(WeaponName) == "string" and type(SkinName) == "string" then
+						State.overrides[WeaponName] = SkinName
+						if not KnifeSet[WeaponName] then
+							Touched[WeaponName] = true
+						end
+					end
+				end
+			end
+			if type(Data.knife_choice) == "string" and KnifeSet[Data.knife_choice] then
+				State.knife_choice = Data.knife_choice
+			end
+			for WeaponName in Touched do
+				RefreshWeapon(WeaponName)
+				task.wait(0.05)
+			end
+			RefreshKnives()
+			RefreshSelection()
+		end)
+	end
+
+	local KnivesSub = self:Subtab("Knives")
+	local WeaponsSub = self:Subtab("Weapons")
+	local GlovesSub = self:Subtab("Gloves")
+	local SettingsSub = self:Subtab("Settings")
+	local ConfigSub = self:Subtab("Config")
+
+	Api.Knives = BuildGallery(KnivesSub, "Knife Skins", true, KnifeNames, "Knife")
+	Api.Weapons = BuildGallery(WeaponsSub, "Weapon Skins", false, WeaponNames, "Weapon")
+	Api.Gloves = BuildGallery(GlovesSub, "Glove Skins", false, GloveNames, "Glove")
+
+	local Actions = SettingsSub:Section("Actions", "Left")
+	Actions:Label("Click a skin to equip it. Click it again to go back to your default.")
+	Actions:ButtonRow({
+		{ "Randomize all", Api.RandomizeAll },
+		{ "Reset all", Api.ResetAll },
+	})
+
+	local Saved = ConfigSub:Section("Configs", "Left")
+	ConfigList = Saved:Listbox({ Height = 130 })
+
+	local Manage = ConfigSub:Section("Manage", "Right")
+	NameBox = Manage:Textbox("Config name")
+	Manage:ButtonRow({
+		{
+			"Save",
+			function()
+				if not CanSkinFiles() then
+					Zero:Notify("File access is not available", 3)
+					return
+				end
+				local Typed = NameBox:Get()
+				local Name = (type(Typed) == "string" and Typed ~= "" and Typed) or ConfigList:Get()
+				if type(Name) ~= "string" then
+					return
+				end
+				Name = string.gsub(Name, "[^%w%s_%-]", "")
+				if Name == "" then
+					return
+				end
+				UpdateConfigs()
+				writefile(ConfigPath() .. "/" .. Name .. ".json", HttpService:JSONEncode({ overrides = State.overrides, knife_choice = State.knife_choice }))
+				UpdateConfigs()
+				Zero:Notify("Saved skin config " .. Name, 2)
+			end,
+		},
+		{
+			"Load",
+			function()
+				local Name = ConfigList:Get()
+				if not CanSkinFiles() or type(Name) ~= "string" or not isfile(ConfigPath() .. "/" .. Name .. ".json") then
+					return
+				end
+				local Decoded, Data = pcall(function()
+					return HttpService:JSONDecode(readfile(ConfigPath() .. "/" .. Name .. ".json"))
+				end)
+				if not Decoded or type(Data) ~= "table" then
+					return
+				end
+				ApplyConfig(Data)
+				Zero:Notify("Loaded skin config " .. Name, 2)
+			end,
+		},
+	})
+	Manage:ButtonRow({
+		{
+			"Delete",
+			function()
+				local Name = ConfigList:Get()
+				if not CanSkinFiles() or type(Name) ~= "string" or not isfile(ConfigPath() .. "/" .. Name .. ".json") then
+					return
+				end
+				delfile(ConfigPath() .. "/" .. Name .. ".json")
+				UpdateConfigs()
+				Zero:Notify("Deleted skin config " .. Name, 2)
+			end,
+		},
+		{ "Refresh", UpdateConfigs },
+	})
+
+	UpdateConfigs()
+
+	return Api
+end
+
 function Managers:ConfigManager(Side)
 	local Section = self:Section("Configs", Side or "Right")
 	Section:ConfigManager()
@@ -3200,12 +3831,18 @@ function Zero:Loadscreen(Opt)
 	Screen.Name = HttpService:GenerateGUID(false)
 	Screen.ResetOnSpawn = false
 	Screen.IgnoreGuiInset = true
+	pcall(function()
+		Screen.ScreenInsets = Enum.ScreenInsets.None
+	end)
 	Screen.DisplayOrder = 1000
 	Screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	if typeof(syn) == "table" and syn.protect_gui then
 		pcall(syn.protect_gui, Screen)
 	end
 	Screen.Parent = self.Gui.Parent
+	table.insert(self.UnloadHooks, function()
+		Screen:Destroy()
+	end)
 	local Group = New("CanvasGroup", {
 		Size = UDim2.fromScale(1, 1),
 		BackgroundTransparency = 1,
