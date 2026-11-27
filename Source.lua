@@ -2651,33 +2651,6 @@ function Managers:BloxStrikeChanger(Opt)
 		"LightSaber",
 	}
 
-	local function LoadGame()
-		local Assets = ReplicatedStorage:WaitForChild("Assets", Timeout)
-		local SkinAssets = Assets and Assets:WaitForChild("Skins", Timeout)
-		local WeaponAssets = Assets and Assets:WaitForChild("Weapons", Timeout)
-		if not SkinAssets or not WeaponAssets or not hookfunction then
-			return nil
-		end
-		return {
-			Skins = require(ReplicatedStorage.Database.Components.Libraries.Skins),
-			Inventory = require(ReplicatedStorage.Controllers.InventoryController),
-			SkinAssets = SkinAssets,
-			WeaponAssets = WeaponAssets,
-		}
-	end
-
-	local Loaded, Game = pcall(LoadGame)
-	if not Loaded or not Game then
-		local Missing = self:Subtab(Opt.Name or "Skins"):Section("Skin Changer", "Left")
-		Missing:Label("BloxStrike was not detected. The skin changer only works inside BloxStrike.")
-		return Api
-	end
-
-	local Skins = Game.Skins
-	local Inventory = Game.Inventory
-	local SkinAssets = Game.SkinAssets
-	local WeaponAssets = Game.WeaponAssets
-
 	local Env = getgenv()
 	Env.BloxStrikeSkinState = Env.BloxStrikeSkinState or { overrides = {}, records = {}, knife_choice = nil, hooked = false }
 	local State = Env.BloxStrikeSkinState
@@ -2687,6 +2660,21 @@ function Managers:BloxStrikeChanger(Opt)
 	local KnifeSet = {}
 	for _, KnifeName in KnifeList do
 		KnifeSet[KnifeName] = true
+	end
+
+	local Skins, Inventory, SkinAssets, WeaponAssets
+	local Catalog = {}
+	local KnifeNames, WeaponNames, GloveNames = {}, {}, {}
+
+	local function InGame(Fn)
+		local Done = false
+		task.spawn(function()
+			pcall(Fn)
+			Done = true
+		end)
+		while not Done do
+			task.wait()
+		end
 	end
 
 	local function GetImage(Schema)
@@ -2703,7 +2691,7 @@ function Managers:BloxStrikeChanger(Opt)
 		return Image
 	end
 
-	local function GetSkinOptions(WeaponName, SkipImages)
+	local function GetSkinOptions(WeaponName)
 		local Result = {}
 		local All = Skins.GetAllSkinsForWeapon(WeaponName)
 		if not All then
@@ -2716,7 +2704,7 @@ function Managers:BloxStrikeChanger(Opt)
 				and Schema.isEnabled ~= false
 				and Skins.IsSkinAvailable(WeaponName, SkinName)
 			then
-				table.insert(Result, { Name = SkinName, Image = SkipImages and "" or GetImage(Schema) })
+				table.insert(Result, { Name = SkinName, Image = GetImage(Schema) })
 			end
 		end
 		table.sort(Result, function(A, B)
@@ -2730,36 +2718,10 @@ function Managers:BloxStrikeChanger(Opt)
 		return string.find(Lowered, "glove", 1, true) ~= nil or string.find(Lowered, "wrap", 1, true) ~= nil
 	end
 
-	local function ListKnifeNames()
-		local Names = {}
-		for _, KnifeName in KnifeList do
-			if WeaponAssets:FindFirstChild(KnifeName) then
-				table.insert(Names, KnifeName)
-			end
+	local function InstallHook()
+		if State.hooked then
+			return
 		end
-		return Names
-	end
-
-	local function ListFolderNames(Gloves)
-		local Names = {}
-		for _, Folder in SkinAssets:GetChildren() do
-			if Folder:IsA("Folder")
-				and not KnifeSet[Folder.Name]
-				and IsGlove(Folder.Name) == Gloves
-				and #GetSkinOptions(Folder.Name, true) > 0
-			then
-				table.insert(Names, Folder.Name)
-			end
-		end
-		table.sort(Names)
-		return Names
-	end
-
-	local KnifeNames = ListKnifeNames()
-	local WeaponNames = ListFolderNames(false)
-	local GloveNames = ListFolderNames(true)
-
-	if not State.hooked then
 		State.hooked = pcall(function()
 			local Original
 			Original = hookfunction(Inventory.newInventoryItem, function(Data, ...)
@@ -2769,10 +2731,10 @@ function Managers:BloxStrikeChanger(Opt)
 					local Patched
 					if State.knife_choice and KnifeSet[Weapon] and State.knife_choice ~= Weapon then
 						Weapon = State.knife_choice
-						local SkinOptions = GetSkinOptions(Weapon, true)
+						local SkinOptions = Catalog[Weapon]
 						Patched = table.clone(Data)
 						Patched.weapon = Weapon
-						Patched.skin = State.overrides[Weapon] or (SkinOptions[1] and SkinOptions[1].Name) or "Stock"
+						Patched.skin = State.overrides[Weapon] or (SkinOptions and SkinOptions[1] and SkinOptions[1].Name) or "Stock"
 					elseif State.overrides[Weapon] then
 						Patched = table.clone(Data)
 						Patched.skin = State.overrides[Weapon]
@@ -2784,6 +2746,52 @@ function Managers:BloxStrikeChanger(Opt)
 				return Original(Data, ...)
 			end)
 		end)
+	end
+
+	local function Prepare()
+		local Assets = ReplicatedStorage:WaitForChild("Assets", Timeout)
+		SkinAssets = Assets and Assets:WaitForChild("Skins", Timeout)
+		WeaponAssets = Assets and Assets:WaitForChild("Weapons", Timeout)
+		if not SkinAssets or not WeaponAssets or not hookfunction then
+			return false
+		end
+		Skins = require(ReplicatedStorage.Database.Components.Libraries.Skins)
+		Inventory = require(ReplicatedStorage.Controllers.InventoryController)
+		for _, KnifeName in KnifeList do
+			if WeaponAssets:FindFirstChild(KnifeName) then
+				table.insert(KnifeNames, KnifeName)
+				Catalog[KnifeName] = GetSkinOptions(KnifeName)
+			end
+		end
+		for _, Folder in SkinAssets:GetChildren() do
+			if Folder:IsA("Folder") and not KnifeSet[Folder.Name] then
+				local Options = GetSkinOptions(Folder.Name)
+				if #Options > 0 then
+					Catalog[Folder.Name] = Options
+					table.insert(IsGlove(Folder.Name) and GloveNames or WeaponNames, Folder.Name)
+				end
+			end
+		end
+		table.sort(WeaponNames)
+		table.sort(GloveNames)
+		InstallHook()
+		return true
+	end
+
+	local Finished, Ready = false, false
+	task.spawn(function()
+		local Ok, Result = pcall(Prepare)
+		Ready = Ok and Result == true
+		Finished = true
+	end)
+	while not Finished do
+		task.wait()
+	end
+
+	if not Ready then
+		local Missing = self:Subtab(Opt.Name or "Skins"):Section("Skin Changer", "Left")
+		Missing:Label("BloxStrike was not detected. The skin changer only works inside BloxStrike.")
+		return Api
 	end
 
 	local function RefreshMatching(Predicate)
@@ -2880,7 +2888,9 @@ function Managers:BloxStrikeChanger(Opt)
 			end
 			State.overrides[WeaponName] = Entry.Skin
 		end
-		ApplyChange(WeaponName)
+		InGame(function()
+			ApplyChange(WeaponName)
+		end)
 		RefreshSelection()
 	end
 
@@ -3024,7 +3034,7 @@ function Managers:BloxStrikeChanger(Opt)
 		task.spawn(function()
 			local Order = 0
 			for _, WeaponName in Names do
-				for _, SkinOption in GetSkinOptions(WeaponName) do
+				for _, SkinOption in Catalog[WeaponName] do
 					Order += 1
 					local Entry = {
 						Weapon = WeaponName,
@@ -3047,31 +3057,33 @@ function Managers:BloxStrikeChanger(Opt)
 
 	function Api.RandomizeAll()
 		task.spawn(function()
-			local EquipmentNames = {}
-			for _, WeaponName in WeaponNames do
-				table.insert(EquipmentNames, WeaponName)
-			end
-			for _, GloveName in GloveNames do
-				table.insert(EquipmentNames, GloveName)
-			end
-			for _, WeaponName in EquipmentNames do
-				local SkinOptions = GetSkinOptions(WeaponName, true)
-				if #SkinOptions > 0 then
-					State.overrides[WeaponName] = SkinOptions[Rng:NextInteger(1, #SkinOptions)].Name
-					RefreshWeapon(WeaponName)
-					task.wait(0.05)
+			InGame(function()
+				local EquipmentNames = {}
+				for _, WeaponName in WeaponNames do
+					table.insert(EquipmentNames, WeaponName)
 				end
-			end
-			if #KnifeNames > 0 then
-				local KnifeName = KnifeNames[Rng:NextInteger(1, #KnifeNames)]
-				local SkinOptions = GetSkinOptions(KnifeName, true)
-				for _, OtherName in KnifeList do
-					State.overrides[OtherName] = nil
+				for _, GloveName in GloveNames do
+					table.insert(EquipmentNames, GloveName)
 				end
-				State.knife_choice = KnifeName
-				State.overrides[KnifeName] = #SkinOptions > 0 and SkinOptions[Rng:NextInteger(1, #SkinOptions)].Name or nil
-				RefreshKnives()
-			end
+				for _, WeaponName in EquipmentNames do
+					local SkinOptions = Catalog[WeaponName]
+					if SkinOptions and #SkinOptions > 0 then
+						State.overrides[WeaponName] = SkinOptions[Rng:NextInteger(1, #SkinOptions)].Name
+						RefreshWeapon(WeaponName)
+						task.wait(0.05)
+					end
+				end
+				if #KnifeNames > 0 then
+					local KnifeName = KnifeNames[Rng:NextInteger(1, #KnifeNames)]
+					local SkinOptions = Catalog[KnifeName]
+					for _, OtherName in KnifeList do
+						State.overrides[OtherName] = nil
+					end
+					State.knife_choice = KnifeName
+					State.overrides[KnifeName] = SkinOptions and #SkinOptions > 0 and SkinOptions[Rng:NextInteger(1, #SkinOptions)].Name or nil
+					RefreshKnives()
+				end
+			end)
 			RefreshSelection()
 			Zero:Notify("Randomized all skins", 2)
 		end)
@@ -3087,11 +3099,13 @@ function Managers:BloxStrikeChanger(Opt)
 			end
 			table.clear(State.overrides)
 			State.knife_choice = nil
-			for _, WeaponName in Touched do
-				RefreshWeapon(WeaponName)
-				task.wait(0.05)
-			end
-			RefreshKnives()
+			InGame(function()
+				for _, WeaponName in Touched do
+					RefreshWeapon(WeaponName)
+					task.wait(0.05)
+				end
+				RefreshKnives()
+			end)
 			RefreshSelection()
 			Zero:Notify("Reset all skins", 2)
 		end)
@@ -3155,11 +3169,13 @@ function Managers:BloxStrikeChanger(Opt)
 			if type(Data.knife_choice) == "string" and KnifeSet[Data.knife_choice] then
 				State.knife_choice = Data.knife_choice
 			end
-			for WeaponName in Touched do
-				RefreshWeapon(WeaponName)
-				task.wait(0.05)
-			end
-			RefreshKnives()
+			InGame(function()
+				for WeaponName in Touched do
+					RefreshWeapon(WeaponName)
+					task.wait(0.05)
+				end
+				RefreshKnives()
+			end)
 			RefreshSelection()
 		end)
 	end
