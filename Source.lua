@@ -1,16 +1,37 @@
-local Players = game:GetService("Players")
-local UserInputService = game:GetService("UserInputService")
-local RunService = game:GetService("RunService")
-local HttpService = game:GetService("HttpService")
-local TextService = game:GetService("TextService")
-local Stats = game:GetService("Stats")
-local CoreGui = game:GetService("CoreGui")
-local TweenService = game:GetService("TweenService")
-local MarketplaceService = game:GetService("MarketplaceService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Cloneref = cloneref or clonereference or function(Object)
+	return Object
+end
+
+local function GetService(Name)
+	local Ok, Service = pcall(game.GetService, game, Name)
+	if not Ok or not Service then
+		return nil
+	end
+	local CloneOk, Clone = pcall(Cloneref, Service)
+	return CloneOk and Clone or Service
+end
+
+local function ProtectGui(Gui)
+	if typeof(syn) == "table" and syn.protect_gui then
+		pcall(syn.protect_gui, Gui)
+	elseif typeof(protectgui) == "function" then
+		pcall(protectgui, Gui)
+	end
+end
+
+local Players = GetService("Players")
+local UserInputService = GetService("UserInputService")
+local RunService = GetService("RunService")
+local HttpService = GetService("HttpService")
+local TextService = GetService("TextService")
+local Stats = GetService("Stats")
+local CoreGui = GetService("CoreGui")
+local TweenService = GetService("TweenService")
+local MarketplaceService = GetService("MarketplaceService")
+local ReplicatedStorage = GetService("ReplicatedStorage")
 
 local LocalPlayer = Players.LocalPlayer
-local Camera = workspace.CurrentCamera
+local Camera = GetService("Workspace").CurrentCamera
 
 local PixelFont = true
 local TextSize = PixelFont and 13 or 12
@@ -411,9 +432,7 @@ Gui.ResetOnSpawn = false
 Gui.IgnoreGuiInset = false
 Gui.DisplayOrder = 999
 Gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-if typeof(syn) == "table" and syn.protect_gui then
-	pcall(syn.protect_gui, Gui)
-end
+ProtectGui(Gui)
 
 local function Mount()
 	if typeof(gethui) == "function" then
@@ -2088,13 +2107,13 @@ function Zero:Autoload()
 end
 
 local function BuildEsp()
-	local Players = game:GetService("Players")
-	local ReplicatedStorage = game:GetService("ReplicatedStorage")
-	local RunService = game:GetService("RunService")
-	local HttpService = game:GetService("HttpService")
+	local Players = GetService("Players")
+	local ReplicatedStorage = GetService("ReplicatedStorage")
+	local RunService = GetService("RunService")
+	local HttpService = GetService("HttpService")
 
 	local LocalPlayer = Players.LocalPlayer
-	local Camera = workspace.CurrentCamera
+	local Camera = GetService("Workspace").CurrentCamera
 
 	local FONT_URL = "https://github.com/bluescan/proggyfonts/raw/master/ProggyOriginal/ProggyClean.ttf"
 	local BIND_NAME = "EspUpdate"
@@ -2151,14 +2170,16 @@ local function BuildEsp()
 	local ProggyFont = loadFont()
 
 	local ScreenGui = Instance.new("ScreenGui")
-	ScreenGui.Name = "EspGui"
 	ScreenGui.ResetOnSpawn = false
 	ScreenGui.IgnoreGuiInset = true
 	ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	ScreenGui.DisplayOrder = 999
+	ScreenGui.Name = HttpService:GenerateGUID(false)
+	ProtectGui(ScreenGui)
 
 	local parentOk = pcall(function()
-		ScreenGui.Parent = (gethui and gethui()) or game:GetService("CoreGui")
+		local Hui = typeof(gethui) == "function" and gethui()
+		ScreenGui.Parent = Hui or GetService("CoreGui")
 	end)
 	if not parentOk or not ScreenGui.Parent then
 		ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
@@ -2587,7 +2608,7 @@ local function BuildEsp()
 		RunService:UnbindFromRenderStep(BIND_NAME)
 	end)
 	RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Camera.Value + 1, function()
-		Camera = workspace.CurrentCamera
+		Camera = GetService("Workspace").CurrentCamera
 		if not Camera then
 			return
 		end
@@ -2624,7 +2645,7 @@ function Zero:Esp()
 	return self.EspCore
 end
 
-local TeleportService = game:GetService("TeleportService")
+local TeleportService = GetService("TeleportService")
 
 local function Clock(Seconds)
 	Seconds = math.floor(Seconds)
@@ -4017,9 +4038,7 @@ function Zero:Loadscreen(Opt)
 	end)
 	Screen.DisplayOrder = 1000
 	Screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-	if typeof(syn) == "table" and syn.protect_gui then
-		pcall(syn.protect_gui, Screen)
-	end
+	ProtectGui(Screen)
 	Screen.Parent = self.Gui.Parent
 	table.insert(self.UnloadHooks, function()
 		Screen:Destroy()
