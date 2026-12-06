@@ -1878,7 +1878,13 @@ local function Tick(Callback)
 			end
 		end)
 		task.spawn(function()
-			while Gui.Parent do
+			while true do
+				local Ok, Parent = pcall(function()
+					return Gui.Parent
+				end)
+				if Ok and not Parent then
+					break
+				end
 				task.wait(1)
 				for _, Run in Zero.Ticks do
 					pcall(Run)
