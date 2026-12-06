@@ -2134,7 +2134,6 @@ local function BuildEsp()
 		Health = true,
 		Distance = true,
 		Weapon = true,
-		FogOfWar = true,
 		Tracer = true,
 		TextSize = 13,
 		BoxColor = Color3.fromRGB(255, 255, 255),
@@ -2142,7 +2141,6 @@ local function BuildEsp()
 		TracerColor = Color3.fromRGB(255, 255, 255),
 		NameColor = Color3.fromRGB(255, 255, 255),
 		InfoColor = Color3.fromRGB(200, 200, 200),
-		FogColor = Color3.fromRGB(140, 140, 140),
 		FillTransparency = 0.45
 	}
 
@@ -2251,8 +2249,22 @@ local function BuildEsp()
 	local BotCharacters = {}
 	local LastSync = 0
 
-	local function validTeam(team)
-		return type(team) == "string" and team ~= "" and team ~= "Spectators"
+	local function teamOf(participant)
+		local value = participant:GetAttribute("Team")
+		if type(value) == "string" then
+			return value
+		end
+		if participant:IsA("Player") and participant.Team then
+			return participant.Team.Name
+		end
+		return nil
+	end
+
+	local function validTeam(participant, team)
+		if team == nil then
+			return participant:IsA("Player")
+		end
+		return team ~= "" and team ~= "Spectators"
 	end
 
 	local function participantName(participant)
@@ -2294,12 +2306,15 @@ local function BuildEsp()
 		return BotCharacters[id]
 	end
 
-	local function readHealth(participant, character)
+	local function readHealth(participant, character, humanoid)
 		local health = character:GetAttribute("Health")
 		if type(health) ~= "number" then
 			health = participant:GetAttribute("Health")
 		end
 		if type(health) ~= "number" then
+			if humanoid then
+				return humanoid.Health, math.max(humanoid.MaxHealth > 0 and humanoid.MaxHealth or 100, humanoid.Health)
+			end
 			return nil, 100
 		end
 		local maxHealth = character:GetAttribute("MaxHealth")
@@ -2330,6 +2345,10 @@ local function BuildEsp()
 		end
 		if type(name) == "string" and name ~= "" then
 			return name
+		end
+		local tool = character:FindFirstChildOfClass("Tool")
+		if tool then
+			return tool.Name
 		end
 		return nil
 	end
@@ -2447,13 +2466,13 @@ local function BuildEsp()
 			return
 		end
 
-		local team = participant:GetAttribute("Team")
-		if not validTeam(team) or participant:GetAttribute("Dead") == true then
+		local team = teamOf(participant)
+		if not validTeam(participant, team) or participant:GetAttribute("Dead") == true then
 			hide(obj)
 			return
 		end
 
-		if Config.TeamCheck and team == LocalPlayer:GetAttribute("Team") then
+		if Config.TeamCheck and team ~= nil and team == teamOf(LocalPlayer) then
 			hide(obj)
 			return
 		end
@@ -2464,17 +2483,22 @@ local function BuildEsp()
 			return
 		end
 
-		local fogged = not character:IsDescendantOf(workspace)
-		if fogged and Config.FogOfWar then
+		if not character:IsDescendantOf(workspace) then
 			hide(obj)
 			return
 		end
 
 		if character ~= obj.Character then
 			obj.Character = character
-			obj.Root = character:FindFirstChild("HumanoidRootPart")
-		elseif not obj.Root or not obj.Root.Parent then
-			obj.Root = character:FindFirstChild("HumanoidRootPart")
+			obj.Root = character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart or character:FindFirstChild("Head")
+			obj.Humanoid = character:FindFirstChildOfClass("Humanoid")
+		else
+			if not obj.Root or not obj.Root.Parent then
+				obj.Root = character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart or character:FindFirstChild("Head")
+			end
+			if not obj.Humanoid or not obj.Humanoid.Parent then
+				obj.Humanoid = character:FindFirstChildOfClass("Humanoid")
+			end
 		end
 
 		local root = obj.Root
@@ -2483,7 +2507,7 @@ local function BuildEsp()
 			return
 		end
 
-		local health, maxHealth = readHealth(participant, character)
+		local health, maxHealth = readHealth(participant, character, obj.Humanoid)
 		if health ~= nil and health <= 0 then
 			hide(obj)
 			return
@@ -2505,11 +2529,11 @@ local function BuildEsp()
 
 		obj.Hidden = false
 
-		local boxColor = fogged and Config.FogColor or Config.BoxColor
-		local fillColor = fogged and Config.FogColor or Config.FillColor
-		local nameColor = fogged and Config.FogColor or Config.NameColor
-		local infoColor = fogged and Config.FogColor or Config.InfoColor
-		local tracerColor = fogged and Config.FogColor or Config.TracerColor
+		local boxColor = Config.BoxColor
+		local fillColor = Config.FillColor
+		local nameColor = Config.NameColor
+		local infoColor = Config.InfoColor
+		local tracerColor = Config.TracerColor
 
 		local height = math.abs(bottomPos.Y - topPos.Y)
 		local centerX = topPos.X
@@ -2555,14 +2579,14 @@ local function BuildEsp()
 			obj.HealthBack.Size = UDim2.fromOffset(4, h + 2)
 			obj.HealthFill.Position = UDim2.fromOffset(left - 5, top + h)
 			obj.HealthFill.Size = UDim2.fromOffset(2, fillHeight)
-			obj.HealthFill.BackgroundColor3 = fogged and Config.FogColor or healthColor
+			obj.HealthFill.BackgroundColor3 = healthColor
 		end
 
 		local showHealthText = showHealth and healthRatio < 1
 		setVisible(obj.HealthText, showHealthText)
 		if showHealthText then
 			setText(obj.HealthText, tostring(math.floor(health)))
-			obj.HealthText.TextColor3 = fogged and Config.FogColor or healthColor
+			obj.HealthText.TextColor3 = healthColor
 			obj.HealthText.Position = UDim2.fromOffset(left - 8, top + h - fillHeight)
 		end
 
@@ -2767,7 +2791,6 @@ function Managers:EspManager()
 	Colored(Main:Toggle("Box fill", Option("esp_fill", "BoxFill", true)), "esp_fill_color", "FillColor", Color3.fromRGB(120, 140, 255))
 	Colored(Main:Toggle("Name", Option("esp_name", "Name", true)), "esp_name_color", "NameColor", Color3.fromRGB(255, 255, 255))
 	Main:Toggle("Health bar", Option("esp_health", "Health", true))
-	Colored(Main:Toggle("Fog of war", Option("esp_fog", "FogOfWar", true)), "esp_fog_color", "FogColor", Color3.fromRGB(140, 140, 140))
 	Colored(Main:Toggle("Distance", Option("esp_show_distance", "Distance", true)), "esp_info_color", "InfoColor", Color3.fromRGB(200, 200, 200))
 	Main:Toggle("Weapon", Option("esp_weapon", "Weapon", true))
 	Colored(Main:Toggle("Tracer", Option("esp_tracer", "Tracer", true)), "esp_tracer_color", "TracerColor", Color3.fromRGB(255, 255, 255))
